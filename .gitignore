@@ -1,0 +1,9 @@
+target/
+.freebuff/
+*.class
+*.o
+*.so
+*.dylib
+.DS_Store
+.idea/
+*.iml
