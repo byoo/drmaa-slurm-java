@@ -254,7 +254,28 @@ public class JobTemplateImpl implements JobTemplate {
             }
             values.add(String.valueOf(address));
         }
-        setVector(EMAIL, values.toArray(new String[values.size()]));
+        setEmailValues(values.toArray(new String[values.size()]));
+    }
+
+    /**
+     * slurm-drmaa sets mail_type whenever an address is in drmaa_v_email,
+     * and its block-email path only removes mail_user.  Slurm then fills a
+     * missing MailUser with the submitting user, so mail is still sent.
+     * While the workaround is active and e-mail is blocked, keep the
+     * addresses in the Java mirror but send no vector to the backend.
+     */
+    private void setEmailValues(String[] values) throws DrmaaException {
+        if (values != null && isEmailBlockedWithWorkaround()) {
+            session.nativeSetAttributeValues(id, EMAIL, null);
+            storeVectorMirror(EMAIL, values);
+        } else {
+            setVector(EMAIL, values);
+        }
+    }
+
+    private boolean isEmailBlockedWithWorkaround() {
+        return TRUE.equals(scalarValues.get(BLOCK_EMAIL))
+                && session.nativeBlockEmailWorkaroundActive();
     }
 
     @Override
@@ -294,6 +315,15 @@ public class JobTemplateImpl implements JobTemplate {
     @Override
     public synchronized void setBlockEmail(boolean blockEmail) throws DrmaaException {
         setScalar(BLOCK_EMAIL, blockEmail ? TRUE : FALSE);
+        if (!session.nativeBlockEmailWorkaroundActive()) {
+            return;
+        }
+        List<String> stored = vectorValues.get(EMAIL);
+        if (stored == null || stored.isEmpty()) {
+            return;
+        }
+        session.nativeSetAttributeValues(id, EMAIL,
+                blockEmail ? null : stored.toArray(new String[stored.size()]));
     }
 
     @Override
@@ -509,6 +539,10 @@ public class JobTemplateImpl implements JobTemplate {
 
     private void setVector(String name, String[] values) throws DrmaaException {
         session.nativeSetAttributeValues(id, name, values);
+        storeVectorMirror(name, values);
+    }
+
+    private void storeVectorMirror(String name, String[] values) {
         if (values == null) {
             vectorValues.remove(name);
         } else {

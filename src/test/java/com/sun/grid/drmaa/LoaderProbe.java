@@ -16,6 +16,7 @@
 
 package com.sun.grid.drmaa;
 
+import java.util.Collections;
 import org.ggf.drmaa.JobTemplate;
 import org.ggf.drmaa.Session;
 import org.ggf.drmaa.SessionFactory;
@@ -38,11 +39,16 @@ public final class LoaderProbe {
         System.out.println("VERSION=" + session.getVersion());
 
         JobTemplate jt = session.createJobTemplate();
+        jt.setEmail(Collections.singleton("probe@example.com"));
         jt.setBlockEmail(true);
         String[] wire = ((SessionImpl) session).nativeGetAttribute(
                 ((JobTemplateImpl) jt).getId(), "drmaa_block_email");
         System.out.println("BLOCK_EMAIL_WIRE="
                 + (wire != null && wire.length > 0 ? wire[0] : "null"));
+        String[] emailWire = ((SessionImpl) session).nativeGetAttribute(
+                ((JobTemplateImpl) jt).getId(), "drmaa_v_email");
+        System.out.println("EMAIL_WIRE="
+                + (emailWire != null && emailWire.length > 0 ? emailWire[0] : "null"));
         session.deleteJobTemplate(jt);
         session.exit();
     }

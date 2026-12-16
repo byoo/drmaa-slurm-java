@@ -109,8 +109,9 @@ class LoaderConfigTest {
                 result.output);
         assertTrue(result.output.contains("VERSION=1.0"), result.output);
         // The stub identifies itself as DRMAA for Slurm, so the block_email
-        // workaround sends "0" on the wire when Java's value is true.
+        // workaround sends "0" on the wire and withholds the address vector.
         assertTrue(result.output.contains("BLOCK_EMAIL_WIRE=0"), result.output);
+        assertTrue(result.output.contains("EMAIL_WIRE=null"), result.output);
     }
 
     @Test
@@ -180,6 +181,7 @@ class LoaderConfigTest {
         ProcessResult result = runProbe(properties, null);
         assertEquals(0, result.exitCode, "child output:\n" + result.output);
         assertTrue(result.output.contains("BLOCK_EMAIL_WIRE=1"), result.output);
+        assertTrue(result.output.contains("EMAIL_WIRE=probe@example.com"), result.output);
     }
 
     @Test

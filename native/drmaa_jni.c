@@ -53,11 +53,13 @@ static drmaa_api_t g_drmaa;
 static int g_load_state = 0; /* 0 = not loaded, 1 = loaded, -1 = failed */
 static char g_load_error[8192];
 /*
- * slurm-drmaa versions up to 1.1.6 invert drmaa_block_email: "0" blocks
- * mail and "1" does not.  When the loaded backend identifies itself as
- * slurm-drmaa, nativeSetAttributeValue flips the value on the wire so the
- * Java setBlockEmail(true/false) contract is honored.  Can be overridden
- * with -Ddrmaa.block_email.workaround=true|false.
+ * slurm-drmaa versions up to 1.1.6 handle drmaa_block_email backwards:
+ * "0" frees mail_user and "1" leaves it.  It still leaves mail_type set,
+ * and Slurm fills a missing MailUser with the submitting user name, so
+ * mail can still be sent.  When the loaded backend identifies itself as
+ * slurm-drmaa, nativeSetAttributeValue flips drmaa_block_email on the wire
+ * and JobTemplateImpl withholds the drmaa_v_email vector while e-mail is
+ * blocked.  Can be overridden with -Ddrmaa.block_email.workaround=true|false.
  */
 static int g_invert_block_email = 0;
 
@@ -819,6 +821,15 @@ JNIEXPORT jstring JNICALL Java_com_sun_grid_drmaa_SessionImpl_nativeGetDRMAAImpl
   (JNIEnv *env, jobject self) {
     (void) self;
     return drmaa_info_string(env, 2);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_sun_grid_drmaa_SessionImpl_nativeBlockEmailWorkaroundActive
+  (JNIEnv *env, jobject self) {
+    (void) self;
+    if (!ensure_api(env)) {
+        return JNI_FALSE;
+    }
+    return g_invert_block_email ? JNI_TRUE : JNI_FALSE;
 }
 
 /* ------------------------------------------------------------------ */

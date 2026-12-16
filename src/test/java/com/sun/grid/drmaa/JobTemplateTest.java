@@ -16,6 +16,7 @@
 
 package com.sun.grid.drmaa;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -361,6 +362,55 @@ class JobTemplateTest extends SessionTestBase {
                 templateImpl.getId(), "drmaa_block_email");
         assertNotNull(disabledWire);
         assertEquals("1", disabledWire[0]);
+    }
+
+    @Test
+    void blockEmailWorkaroundWithholdsEmailVectorFromSlurmDrmaa() throws Exception {
+        SessionImpl sessionImpl = (SessionImpl) session;
+        JobTemplateImpl templateImpl = (JobTemplateImpl) jt;
+        Set<String> first = new HashSet<String>(Collections.singletonList("first@example.com"));
+        Set<String> second = new HashSet<String>(Collections.singletonList("second@example.com"));
+
+        jt.setEmail(first);
+        jt.setBlockEmail(true);
+        assertTrue(jt.getBlockEmail());
+        assertEquals(first, jt.getEmail());
+        assertEquals(0, wireEmail(sessionImpl, templateImpl).length);
+
+        // Addresses set while blocked stay in the Java mirror only.
+        jt.setEmail(second);
+        assertEquals(second, jt.getEmail());
+        assertEquals(0, wireEmail(sessionImpl, templateImpl).length);
+
+        // Unblocking sends the current address vector again.
+        jt.setBlockEmail(false);
+        assertFalse(jt.getBlockEmail());
+        assertEquals(second, jt.getEmail());
+        assertArrayEquals(new String[] {"second@example.com"},
+                wireEmail(sessionImpl, templateImpl));
+
+        // Blocking first also hides addresses set afterwards.
+        jt.setBlockEmail(true);
+        jt.setEmail(null);
+        assertNull(jt.getEmail());
+        assertEquals(0, wireEmail(sessionImpl, templateImpl).length);
+        Set<String> many = new HashSet<String>(Arrays.asList(
+                "one@example.com", "two@example.com"));
+        jt.setEmail(many);
+        assertEquals(many, jt.getEmail());
+        assertEquals(0, wireEmail(sessionImpl, templateImpl).length);
+        jt.setBlockEmail(false);
+        Set<String> restored = new HashSet<String>(Arrays.asList(
+                wireEmail(sessionImpl, templateImpl)));
+        assertEquals(many, restored);
+        assertEquals(2, wireEmail(sessionImpl, templateImpl).length);
+    }
+
+    private static String[] wireEmail(SessionImpl sessionImpl, JobTemplateImpl templateImpl)
+            throws Exception {
+        String[] values = sessionImpl.nativeGetAttribute(
+                templateImpl.getId(), "drmaa_v_email");
+        return values == null ? new String[0] : values;
     }
 
     @Test

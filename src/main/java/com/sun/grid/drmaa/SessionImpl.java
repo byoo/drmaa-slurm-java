@@ -237,6 +237,8 @@ public class SessionImpl implements Session {
 
     private native String nativeGetDRMAAImplementation() throws DrmaaException;
 
+    native boolean nativeBlockEmailWorkaroundActive();
+
     private native int nativeGetJobProgramStatus(String jobId) throws DrmaaException;
 
     private native String[] nativeRunBulkJobs(int jtId, int start, int end, int incr)

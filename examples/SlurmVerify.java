@@ -75,7 +75,7 @@ public final class SlurmVerify {
             v.check("paths: path without colon is rejected", v::pathColon);
             v.check("control: submit on hold, release, terminate", v::control);
             v.check("email: blockEmail=false keeps MailUser and MailType", () -> v.email(false));
-            v.check("email: blockEmail=true clears MailUser (workaround)", () -> v.email(true));
+            v.check("email: blockEmail=true hides MailUser and MailType (workaround)", () -> v.email(true));
             System.out.println("\nSummary: " + v.passed + " passed, " + v.failed + " failed");
             status = v.failed == 0 ? 0 : 1;
         } finally {
@@ -88,7 +88,7 @@ public final class SlurmVerify {
         Path in = dir.resolve("input.txt"), out = dir.resolve("paths.out"), err = dir.resolve("paths.err");
         Files.write(in, (IN_1 + "\n" + IN_2 + "\n").getBytes(StandardCharsets.UTF_8));
         JobTemplate jt = template("drmaa-verify-paths", "/bin/sh", "-c",
-                "printf '" + OUT + "\\n'; /bin/cat; printf '" + ERR + "\\n' >&2");
+                "printf \"" + OUT + "\\n\"; /bin/cat; printf \"" + ERR + "\\n\" >&2");
         try {
             jt.setInputPath(":" + in);
             jt.setOutputPath(":" + out);
@@ -113,7 +113,7 @@ public final class SlurmVerify {
     private void pathJoin() throws Exception {
         Path joined = dir.resolve("joined.out");
         JobTemplate jt = template("drmaa-verify-join", "/bin/sh", "-c",
-                "printf '" + OUT + "\\n'; printf '" + ERR + "\\n' >&2");
+                "printf \"" + OUT + "\\n\"; printf \"" + ERR + "\\n\" >&2");
         try {
             // slurm-drmaa requires outputPath when joinFiles is true; both streams go there.
             jt.setJoinFiles(true);
@@ -198,8 +198,11 @@ public final class SlurmVerify {
             System.out.println("      MailUser=" + (mailUser == null ? "(missing)" : mailUser)
                     + " MailType=" + (mailType == null ? "(missing)" : mailType));
             if (block) {
-                // Slurm omits MailUser and MailType when mail_user is NULL.
-                require(mailUser == null, "expected MailUser to be absent, got " + mailUser
+                // slurm-drmaa must get no address vector, so it sets no
+                // mail type and scontrol omits both fields.
+                require(mailUser == null && mailType == null,
+                        "expected MailUser and MailType to be absent, got MailUser="
+                        + mailUser + " MailType=" + mailType
                         + " (for a custom backend build, try -Ddrmaa.block_email.workaround=true)");
             } else {
                 require(email.equals(mailUser), "expected MailUser=" + email + ", got " + mailUser);
@@ -269,7 +272,28 @@ public final class SlurmVerify {
         try { return session.wait(jobId, seconds); }
         catch (ExitTimeoutException e) {
             throw new AssertionError("job " + jobId + " did not finish within " + seconds
-                    + " s; check `squeue -j " + jobId + "`");
+                    + " s (" + jobDetails(jobId) + "); check `scontrol show job " + jobId + "`");
+        }
+    }
+
+    private static String jobDetails(String jobId) {
+        try {
+            String show = scontrolShowJob(jobId);
+            StringBuilder out = new StringBuilder();
+            appendField(out, "JobState", field(show, "JobState"));
+            appendField(out, "Reason", field(show, "Reason"));
+            appendField(out, "Partition", field(show, "Partition"));
+            appendField(out, "Account", field(show, "Account"));
+            return out.length() == 0 ? "no scontrol details" : out.toString();
+        } catch (Exception | AssertionError e) {
+            return "scontrol failed: " + e.getMessage();
+        }
+    }
+
+    private static void appendField(StringBuilder out, String name, String value) {
+        if (value != null) {
+            if (out.length() > 0) out.append(' ');
+            out.append(name).append('=').append(value);
         }
     }
 

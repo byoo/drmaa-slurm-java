@@ -60,7 +60,7 @@ examples/SlurmVerify.java       Real-cluster verification example (paths,
 ## Build
 
 ```sh
-mvn test       # builds native libraries, compiles Java, runs the 49 tests
+mvn test       # builds native libraries, compiles Java, runs the 50 tests
 mvn package    # also creates target/drmaa-slurm-java-1.0.0.jar
 ```
 
@@ -226,8 +226,8 @@ the public `org.ggf.drmaa` API. One run performs three groups of checks:
 * e-mail: two held `/bin/sleep 300` jobs checked with
   `scontrol show job <id>`: `setBlockEmail(false)` must show
   `MailUser=<address>` and `MailType` with BEGIN, END, and FAIL;
-  `setBlockEmail(true)` must clear `MailUser` (Slurm omits the
-  `MailUser`/`MailType` line). The example terminates both held jobs.
+  `setBlockEmail(true)` must omit the `MailUser`/`MailType` line. The example
+  terminates both held jobs.
 
 All input and output files go to `--workdir`. This directory must be on a
 filesystem shared by the submit host and all compute nodes (for example your
@@ -333,8 +333,10 @@ Summary: 6 passed, 0 failed
 and exit with status 0. A failure prints `FAIL  <check>: <reason>` and exits
 with status 1. `scontrol` must be on `PATH`.
 
-If the queue is busy, select a partition or account with the optional native
-specification (slurm-drmaa option syntax):
+If a job times out, the failure message includes `JobState`, `Reason`,
+`Partition`, and `Account` from `scontrol show job`. If the job was pending,
+select a partition or account with the optional native specification
+(slurm-drmaa option syntax):
 
 ```sh
 java -Djava.library.path=target/native \
@@ -387,10 +389,11 @@ address. Expected results:
 * `setBlockEmail(false)`: `MailUser=<your address>` appears in the held job's
   `scontrol show job` output, and `MailType` includes `BEGIN`, `END`, and
   `FAIL`.
-* `setBlockEmail(true)`: `MailUser` does not appear, because the Java bridge
-  flips the wire value for slurm-drmaa's inverted `drmaa_block_email` check.
-  If this check fails and the backend is a custom slurm-drmaa build, retry
-  with `-Ddrmaa.block_email.workaround=true`.
+* `setBlockEmail(true)`: neither `MailUser` nor `MailType` appears. The bridge
+  withholds the address vector from slurm-drmaa while e-mail is blocked, so
+  slurm-drmaa does not set `mail_type`. If this check fails and the backend
+  is a custom slurm-drmaa build, retry with
+  `-Ddrmaa.block_email.workaround=true`.
 
 These checks inspect the Slurm job record only; they do not test delivery to
 your mailbox. Delivery depends on slurmctld's `MailProg` and your MTA, and the
@@ -459,14 +462,22 @@ backend error is mapped to an exception instead of a clear.
 * **`drmaa_block_email` discrepancy.** The DRMAA specification and SGE treat
   `"1"` as "block e-mail" and `"0"` as "do not block". slurm-drmaa (up to at
   least 1.1.6 / current master) checks these values in the opposite way
-  (`"0"` blocks and deletes `mail_user`; `"1"` does not block). To keep
-  `setBlockEmail(true)` meaningful on Slurm, the JNI bridge detects a
-  slurm-drmaa backend from `drmaa_get_DRMAA_implementation()` (it contains
-  `DRMAA for Slurm` or `slurm-drmaa`) and sends the inverted value on the C
-  wire; SGE receives the specification-correct value. The Java mirror keeps
-  the logical value, so `getBlockEmail()` returns what was set from Java.
-  If a future slurm-drmaa release fixes the inverted check, disable this
-  workaround with `-Ddrmaa.block_email.workaround=false`; set it to `true` to
+  (`"0"` blocks and deletes `mail_user`; `"1"` does not block). Also,
+  slurm-drmaa sets `mail_type` to BEGIN, END, and FAIL whenever an address is
+  in `drmaa_v_email`, and its block path leaves `mail_type` set. Slurm then
+  fills the empty `MailUser` with the submitting user name, so mail is still
+  requested. To make `setBlockEmail(true)` block e-mail on Slurm, the bridge
+  detects a slurm-drmaa backend from `drmaa_get_DRMAA_implementation()` (it
+  contains `DRMAA for Slurm` or `slurm-drmaa`), sends the inverted
+  `drmaa_block_email` value on the C wire, and withholds the `drmaa_v_email`
+  vector from the backend while e-mail is blocked. The Java mirror keeps the
+  logical value and the addresses, so `getBlockEmail()` and `getEmail()`
+  return what was set from Java, and unblocking restores the vector on the
+  wire. SGE receives the specification-correct value and the address vector.
+  The single workaround flag controls both the inverted value and the
+  withheld vector. If a future slurm-drmaa release fixes both behaviors,
+  disable the workaround with `-Ddrmaa.block_email.workaround=false`; keep it
+  enabled for a release that fixes only one of them. Set it to `true` to
   force it on for a custom build whose implementation string is different.
 * **Time limits.** `setHardWallclockTimeLimit` sends `h:m:s`
   (`drmaa_wct_hlimit`). slurm-drmaa parses this to whole minutes and ignores
@@ -555,7 +566,7 @@ Java-only failures not coming from the C API:
 
 ## Tests
 
-`mvn test` runs 49 JUnit 5 tests against the in-memory stub DRMAA C library
+`mvn test` runs 50 JUnit 5 tests against the in-memory stub DRMAA C library
 (`native/test/stub_drmaa.c`), not against a real scheduler. The stub implements
 the DRMAA C API surface, mimics slurm-drmaa's unset-attribute and `host:path`
 checks, and identifies itself as `DRMAA for Slurm (stub) 1.0` so the
@@ -567,8 +578,8 @@ block-email workaround path is exercised. Tests cover:
   `--stub-error=N` native-specification option;
 * every job template attribute, null clearing, Java defaults, unsupported
   optional attributes, invalid values, deletion, identity, foreign templates,
-  the `drmaa_block_email` wire polarity on a Slurm backend, and the
-  slurm-drmaa path-format rejection at submission;
+  the `drmaa_block_email` wire polarity and withheld `drmaa_v_email` vector
+  on a Slurm backend, and the slurm-drmaa path-format rejection at submission;
 * job submission, exit status, signal/core dump, abort, missing rusage,
   `TIMEOUT_NO_WAIT` timeout, `JOB_IDS_SESSION_ANY`, bulk job submission;
 * control transitions and all four inconsistent-state errors, session-wide
@@ -578,7 +589,8 @@ block-email workaround path is exercised. Tests cover:
   termination via the stub's `stub-sge-mode` contact string;
 * native loader configuration in fresh child JVMs: colon-separated
   `-Ddrmaa.library`, directory search, `DRMAA_LIBRARY_PATH`, explicit
-  `-Ddrmaa.jni.library`, the `drmaa.block_email.workaround=false` override,
+  `-Ddrmaa.jni.library`, the `drmaa.block_email.workaround=false` override
+  (both wire attributes),
   global symbol visibility for scheduler plugins (the test plugin resolves a
   stub symbol), and clear errors for missing libraries.
 
