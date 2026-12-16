@@ -31,10 +31,16 @@
  *   --stub-abort         job was aborted before it ran
  *   --stub-no-rusage     drmaa_wait returns DRMAA_ERRNO_NO_RUSAGE
  *   --stub-pending       job is queued; wait(timeout=0) returns EXIT_TIMEOUT
+ *
+ * Test hook: when the environment variable DRMAA_STUB_TEST_PLUGIN names a
+ * shared library, drmaa_init() loads it with dlopen(RTLD_NOW) and calls its
+ * drmaa_stub_plugin_probe().  The plugin has an unresolved reference to the
+ * stub, so it loads only when the stub was opened with RTLD_GLOBAL.
  */
 
 #define _POSIX_C_SOURCE 200809L
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -180,6 +186,56 @@ static int fail_code(char *error, size_t error_len, int code) {
     char message[128];
     snprintf(message, sizeof(message), "stub: DRMAA error %d", code);
     return fail(error, error_len, code, message);
+}
+
+/* Exported for native/test/stub_global_plugin.c. */
+int drmaa_stub_global_probe_symbol(void) {
+    return 4242;
+}
+
+static int load_test_plugin(char *error_diagnosis, size_t error_diag_len) {
+    const char *plugin_path = getenv("DRMAA_STUB_TEST_PLUGIN");
+    void *handle;
+    void *symbol;
+    int (*probe)(void) = NULL;
+    char message[512];
+    const char *detail;
+
+    if (plugin_path == NULL || plugin_path[0] == '\0') {
+        return DRMAA_ERRNO_SUCCESS;
+    }
+    dlerror();
+    handle = dlopen(plugin_path, RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL) {
+        detail = dlerror();
+        snprintf(message, sizeof(message),
+                 "stub: could not load test plugin %s: %s",
+                 plugin_path, detail != NULL ? detail : "unknown dlopen error");
+        return fail(error_diagnosis, error_diag_len,
+                    DRMAA_ERRNO_DRMS_INIT_FAILED, message);
+    }
+    dlerror();
+    symbol = dlsym(handle, "drmaa_stub_plugin_probe");
+    if (symbol == NULL) {
+        detail = dlerror();
+        snprintf(message, sizeof(message),
+                 "stub: test plugin %s has no probe symbol: %s",
+                 plugin_path, detail != NULL ? detail : "not found");
+        dlclose(handle);
+        return fail(error_diagnosis, error_diag_len,
+                    DRMAA_ERRNO_DRMS_INIT_FAILED, message);
+    }
+    memcpy(&probe, &symbol, sizeof(probe));
+    if (probe() != 1) {
+        snprintf(message, sizeof(message),
+                 "stub: test plugin %s probe returned an unexpected value",
+                 plugin_path);
+        dlclose(handle);
+        return fail(error_diagnosis, error_diag_len,
+                    DRMAA_ERRNO_DRMS_INIT_FAILED, message);
+    }
+    /* Keep the plugin loaded for the rest of the process. */
+    return DRMAA_ERRNO_SUCCESS;
 }
 
 static int find_name(const char *const *names, const char *name) {
@@ -514,6 +570,12 @@ int drmaa_init(const char *contact, char *error_diagnosis, size_t error_diag_len
         return fail(error_diagnosis, error_diag_len,
                     DRMAA_ERRNO_INVALID_CONTACT_STRING,
                     "stub: invalid contact string");
+    }
+    {
+        int plugin_rc = load_test_plugin(error_diagnosis, error_diag_len);
+        if (plugin_rc != DRMAA_ERRNO_SUCCESS) {
+            return plugin_rc;
+        }
     }
     clear_jobs();
     g_job_counter = 0;

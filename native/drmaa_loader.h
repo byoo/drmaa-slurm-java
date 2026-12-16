@@ -77,6 +77,11 @@ typedef struct drmaa_api_s {
  * library files or directories.  When NULL, the library is searched through
  * the platform's dynamic linker search path.
  *
+ * The library is opened with RTLD_GLOBAL so its dependencies are visible to
+ * scheduler plugins loaded later by the backend (for example Slurm's
+ * auth_munge.so, which needs slurm_conf from Slurm's libslurm/libslurmfull
+ * libraries).
+ *
  * Returns 0 on success.  On failure returns -1 and writes a multi-line,
  * NUL-terminated diagnostic to error.
  */

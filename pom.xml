@@ -18,6 +18,7 @@
     <maven.compiler.target>1.8</maven.compiler.target>
     <native.dir>${project.build.directory}/native</native.dir>
     <drmaa.stub.library>${native.dir}/libdrmaa_stub.so</drmaa.stub.library>
+    <drmaa.stub.plugin.library>${native.dir}/libdrmaa_stub_plugin.so</drmaa.stub.plugin.library>
     <drmaa.jni.library>${native.dir}/libdrmaa_jni.so</drmaa.jni.library>
     <junit.version>5.11.4</junit.version>
   </properties>
@@ -47,7 +48,7 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.5.2</version>
         <configuration>
-          <argLine>-Djava.library.path=${native.dir} -Ddrmaa.library=${drmaa.stub.library} -Ddrmaa.test.native.dir=${native.dir} -Ddrmaa.test.stub.library=${drmaa.stub.library} -Ddrmaa.test.jni.library=${drmaa.jni.library}</argLine>
+          <argLine>-Djava.library.path=${native.dir} -Ddrmaa.library=${drmaa.stub.library} -Ddrmaa.test.native.dir=${native.dir} -Ddrmaa.test.stub.library=${drmaa.stub.library} -Ddrmaa.test.jni.library=${drmaa.jni.library} -Ddrmaa.test.plugin.library=${drmaa.stub.plugin.library}</argLine>
         </configuration>
       </plugin>
       <plugin>
@@ -75,6 +76,7 @@
       </activation>
       <properties>
         <drmaa.stub.library>${native.dir}/libdrmaa_stub.dylib</drmaa.stub.library>
+        <drmaa.stub.plugin.library>${native.dir}/libdrmaa_stub_plugin.dylib</drmaa.stub.plugin.library>
         <drmaa.jni.library>${native.dir}/libdrmaa_jni.dylib</drmaa.jni.library>
       </properties>
     </profile>
@@ -106,6 +108,7 @@
                     <argument>OUT_DIR=${native.dir}</argument>
                     <argument>jni</argument>
                     <argument>stub</argument>
+                    <argument>plugin</argument>
                   </arguments>
                 </configuration>
               </execution>

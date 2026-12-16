@@ -35,6 +35,8 @@ native/drmaa_api.h              Self-contained declarations of the DRMAA C API
 native/drmaa_loader.[ch]        Runtime dlopen/dlsym loader and symbol table
 native/drmaa_jni.c              JNI bridge, error mapping, template table
 native/test/stub_drmaa.c        In-memory DRMAA C backend used by the tests
+native/test/stub_global_plugin.c
+                                Test plugin that needs a global stub symbol
 src/test/java/com/sun/grid/drmaa/
                                 JUnit 5 tests, including loader subprocess tests
 examples/SlurmVerify.java       Real-cluster verification example (paths,
@@ -58,15 +60,16 @@ examples/SlurmVerify.java       Real-cluster verification example (paths,
 ## Build
 
 ```sh
-mvn test       # builds native libraries, compiles Java, runs the 48 tests
+mvn test       # builds native libraries, compiles Java, runs the 49 tests
 mvn package    # also creates target/drmaa-slurm-java-1.0.0.jar
 ```
 
-Maven runs `make jni stub` in `generate-resources` and writes native outputs to
-`target/native/`:
+Maven runs `make jni stub plugin` in `generate-resources` and writes native
+outputs to `target/native/`:
 
 * `libdrmaa_jni.so` (Linux) or `libdrmaa_jni.dylib` (macOS)
 * `libdrmaa_stub.so` / `libdrmaa_stub.dylib` (test backend only)
+* `libdrmaa_stub_plugin.so` / `libdrmaa_stub_plugin.dylib` (test plugin only)
 
 To build only the Java jar on a machine without a C compiler or `make`:
 
@@ -84,7 +87,7 @@ GitHub Actions runs `mvn -B clean package` and compiles
 To build the native libraries directly:
 
 ```sh
-make JAVA_HOME=/path/to/jdk jni stub
+make JAVA_HOME=/path/to/jdk jni stub plugin
 ```
 
 The JNI library is **not** embedded in the jar. Install it next to the
@@ -138,6 +141,13 @@ configuration properties/environment variables.
 
 The loader resolves all DRMAA C symbols with `dlsym`. If any required symbol is
 missing, loading fails with a diagnostic.
+
+The loader opens `libdrmaa` with `RTLD_NOW | RTLD_GLOBAL`. Scheduler plugins
+that the backend loads later need the backend's dependency symbols in the
+process-wide symbol scope. On Slurm, `auth_munge.so` needs `slurm_conf` from
+Slurm's libraries (`libslurm`/`libslurmfull`). With `RTLD_LOCAL`, Slurm stops
+with
+`plugin_load_from_file: dlopen(.../auth_munge.so): ... undefined symbol: slurm_conf`.
 
 ## Usage
 
@@ -249,6 +259,25 @@ If `ldd` reports missing Slurm libraries, add their directory to
 ```sh
 export LD_LIBRARY_PATH=/path/to/slurm/lib:${LD_LIBRARY_PATH:-}
 ```
+
+If the example stops with `auth_munge.so: ... undefined symbol: slurm_conf`
+(or another undefined Slurm symbol), first make sure `libdrmaa_jni.so` is
+built from the current source and is the library that Java loads. The loader
+in older builds used `RTLD_LOCAL` and kept the Slurm libraries out of the
+global symbol scope. If the error remains after you rebuild and redeploy the
+JNI bridge, compare the Slurm libraries used by `libdrmaa` and `scontrol`:
+
+```sh
+ldd "$LIBDRMAA" | grep -E 'libslurm'
+ldd "$(command -v scontrol)" | grep -E 'libslurm'
+```
+
+Both commands must show shared Slurm libraries from the same Slurm version
+and installation (for example `/usr/lib64/libslurm.so.38` and
+`/usr/lib64/libslurmfull.so.38`). If `libdrmaa` shows no `libslurm` line, it
+may link Slurm statically; rebuild slurm-drmaa against the shared Slurm
+libraries. If the versions differ, rebuild slurm-drmaa with the headers and
+libraries of the Slurm installation that provides `scontrol` and the plugins.
 
 ### 2. Build the jar and compile the example
 
@@ -526,7 +555,7 @@ Java-only failures not coming from the C API:
 
 ## Tests
 
-`mvn test` runs 48 JUnit 5 tests against the in-memory stub DRMAA C library
+`mvn test` runs 49 JUnit 5 tests against the in-memory stub DRMAA C library
 (`native/test/stub_drmaa.c`), not against a real scheduler. The stub implements
 the DRMAA C API surface, mimics slurm-drmaa's unset-attribute and `host:path`
 checks, and identifies itself as `DRMAA for Slurm (stub) 1.0` so the
@@ -550,7 +579,8 @@ block-email workaround path is exercised. Tests cover:
 * native loader configuration in fresh child JVMs: colon-separated
   `-Ddrmaa.library`, directory search, `DRMAA_LIBRARY_PATH`, explicit
   `-Ddrmaa.jni.library`, the `drmaa.block_email.workaround=false` override,
-  and clear errors for missing libraries.
+  global symbol visibility for scheduler plugins (the test plugin resolves a
+  stub symbol), and clear errors for missing libraries.
 
 Stub behavior hints (passed in the `native_specification` attribute):
 

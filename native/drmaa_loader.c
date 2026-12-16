@@ -217,7 +217,15 @@ static int try_library(load_state_t *state, drmaa_api_t *api, const char *path) 
     free(state->last_error);
     state->last_error = NULL;
     dlerror();
-    handle = dlopen(attempt_path, RTLD_NOW | RTLD_LOCAL);
+    /*
+     * RTLD_GLOBAL puts the backend and its dependencies in the process-wide
+     * symbol scope.  Plugins that the backend loads later need these
+     * symbols: Slurm's auth_munge.so resolves slurm_conf from Slurm's
+     * libslurm/libslurmfull libraries, for example.  With RTLD_LOCAL those
+     * symbols stay private and plugin loading fails with
+     * "undefined symbol: slurm_conf".
+     */
+    handle = dlopen(attempt_path, RTLD_NOW | RTLD_GLOBAL);
     if (handle == NULL) {
         record_dlerror(state);
         return -1;

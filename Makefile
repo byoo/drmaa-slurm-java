@@ -1,7 +1,7 @@
 # Copyright 2026 The drmaa-slurm-java authors
 # Licensed under the Apache License, Version 2.0.
 
-# Builds the JNI bridge and the test DRMAA C stub.
+# Builds the JNI bridge, the test DRMAA C stub, and the test plugin.
 #
 # JAVA_HOME should point to a JDK home (with include/jni.h) or to a JRE home
 # (whose ../include/jni.h exists, as with JDK 8's java.home).  Maven passes
@@ -27,16 +27,20 @@ ifeq ($(UNAME_S),Darwin)
   JNI_PLATFORM_HEADERS := -I$(JNI_INCLUDE_ROOT)/include/darwin
   JNI_LIB := $(OUT_DIR)/libdrmaa_jni.dylib
   STUB_LIB := $(OUT_DIR)/libdrmaa_stub.dylib
+  PLUGIN_LIB := $(OUT_DIR)/libdrmaa_stub_plugin.dylib
   SHARED_FLAG := -dynamiclib
   JNI_LIBS :=
   STUB_LIBS :=
+  PLUGIN_LINK_FLAGS := -undefined dynamic_lookup
 else
   JNI_PLATFORM_HEADERS := -I$(JNI_INCLUDE_ROOT)/include/linux
   JNI_LIB := $(OUT_DIR)/libdrmaa_jni.so
   STUB_LIB := $(OUT_DIR)/libdrmaa_stub.so
+  PLUGIN_LIB := $(OUT_DIR)/libdrmaa_stub_plugin.so
   SHARED_FLAG := -shared
   JNI_LIBS := -ldl -lpthread
-  STUB_LIBS :=
+  STUB_LIBS := -ldl
+  PLUGIN_LINK_FLAGS :=
 endif
 
 JNI_HEADERS := -I$(JNI_INCLUDE_ROOT)/include $(JNI_PLATFORM_HEADERS)
@@ -46,15 +50,18 @@ CPPFLAGS += -Inative
 
 JNI_SOURCES := native/drmaa_loader.c native/drmaa_jni.c
 STUB_SOURCE := native/test/stub_drmaa.c
+PLUGIN_SOURCE := native/test/stub_global_plugin.c
 JNI_HEADERS_FILES := native/drmaa_api.h native/drmaa_loader.h
 
-.PHONY: all jni stub clean
+.PHONY: all jni stub plugin clean
 
-all: jni stub
+all: jni stub plugin
 
 jni: $(JNI_LIB)
 
 stub: $(STUB_LIB)
+
+plugin: $(PLUGIN_LIB)
 
 $(JNI_LIB): $(JNI_SOURCES) $(JNI_HEADERS_FILES)
 	@mkdir -p $(OUT_DIR)
@@ -63,6 +70,12 @@ $(JNI_LIB): $(JNI_SOURCES) $(JNI_HEADERS_FILES)
 $(STUB_LIB): $(STUB_SOURCE) native/drmaa_api.h
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SHARED_FLAG) -o $@ $(STUB_SOURCE) $(STUB_LIBS)
+
+# Test-only plugin with an unresolved symbol supplied by the stub.  It loads
+# only when the DRMAA backend was opened with RTLD_GLOBAL.
+$(PLUGIN_LIB): $(PLUGIN_SOURCE)
+	@mkdir -p $(OUT_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SHARED_FLAG) $(PLUGIN_LINK_FLAGS) -o $@ $(PLUGIN_SOURCE)
 
 clean:
 	rm -rf $(OUT_DIR)

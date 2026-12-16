@@ -41,6 +41,8 @@ class LoaderConfigTest {
             System.getProperty("drmaa.test.stub.library");
     private static final String JNI_LIBRARY =
             System.getProperty("drmaa.test.jni.library");
+    private static final String PLUGIN_LIBRARY =
+            System.getProperty("drmaa.test.plugin.library");
 
     private static final class ProcessResult {
         final int exitCode;
@@ -150,6 +152,22 @@ class LoaderConfigTest {
         properties.add("drmaa.library=" + STUB_LIBRARY);
         properties.add("drmaa.jni.library=" + JNI_LIBRARY);
         ProcessResult result = runProbe(properties, null);
+        assertStubSession(result);
+    }
+
+    @Test
+    void backendIsOpenedWithGlobalSymbolsForSchedulerPlugins() throws Exception {
+        assertNotNull(PLUGIN_LIBRARY, "drmaa.test.plugin.library was not set by the build");
+        List<String> properties = new ArrayList<String>();
+        properties.add("java.library.path=" + NATIVE_DIR);
+        properties.add("drmaa.library=" + STUB_LIBRARY);
+        // The stub loads this plugin during init.  The plugin has an
+        // unresolved reference to a stub symbol, as Slurm plugins have
+        // references to libslurmfull.so symbols.  It only loads when the
+        // backend was opened with RTLD_GLOBAL.
+        ProcessResult result = runProbe(properties,
+                java.util.Collections.singletonMap("DRMAA_STUB_TEST_PLUGIN",
+                        Paths.get(PLUGIN_LIBRARY).toAbsolutePath().toString()));
         assertStubSession(result);
     }
 
