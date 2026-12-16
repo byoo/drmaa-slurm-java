@@ -39,6 +39,7 @@ src/test/java/com/sun/grid/drmaa/
                                 JUnit 5 tests, including loader subprocess tests
 examples/SlurmVerify.java       Real-cluster verification example (paths,
                                 job control, e-mail behavior)
+.github/workflows/ci.yml        GitHub Actions CI (Linux, JDK 8 and 17)
 ```
 
 ## Requirements
@@ -75,6 +76,9 @@ mvn -DskipNative package
 
 `-DskipNative` deactivates the native build and also skips the tests, because
 the tests need the compiled stub backend.
+
+GitHub Actions runs `mvn -B clean package` on Linux with JDK 8 and JDK 17 for
+every push to `main` and every pull request; see `.github/workflows/ci.yml`.
 
 To build the native libraries directly:
 
@@ -207,8 +211,7 @@ public `org.ggf.drmaa` API. It has three check groups:
   path without a colon is rejected with `InvalidAttributeFormatException`.
 * `control` submits `/bin/sleep 300` with `HOLD_STATE`, checks
   `USER_ON_HOLD`/`SYSTEM_ON_HOLD`, calls `control(RELEASE)`, checks `RUNNING`
-  (or `QUEUED_ACTIVE` after 10 s on a busy queue), calls `control(TERMINATE)`,
-  and waits for the job to end.
+  or `QUEUED_ACTIVE`, calls `control(TERMINATE)`, and waits for the job to end.
 * `email` submits two held `/bin/sleep 300` jobs and runs
   `scontrol show job <id>`: `setBlockEmail(false)` must show
   `MailUser=<address>`; `setBlockEmail(true)` must not show your address in
@@ -282,17 +285,16 @@ run_verify() {
        SlurmVerify "$@"
 }
 
-run_verify info
 run_verify all --workdir "$WORKDIR" --email "$EMAIL"
 ```
 
-`run_verify info` prints the loaded implementation, DRM system, contact string,
-and Java API version and submits no jobs. With slurm-drmaa the first lines
-should look like:
+The run starts with the loaded backend and ends with the summary. With
+slurm-drmaa the first lines look like:
 
 ```text
 DRMAA implementation: DRMAA for Slurm <version>
 DRM system: SLURM <version>
+Work directory: /home/you/drmaa-verify
 ```
 
 `run_verify all --workdir "$WORKDIR" --email "$EMAIL"` must end with:
@@ -320,8 +322,7 @@ run_verify control --workdir "$WORKDIR"
 run_verify email   --workdir "$WORKDIR" --email "$EMAIL"
 ```
 
-`email` and `all` need `--email`. Use `--scontrol /path/to/scontrol` if
-`scontrol` is not on `PATH`.
+`email` and `all` need `--email`. `scontrol` must be on `PATH`.
 
 ### 4. What the checks verify
 
@@ -580,10 +581,10 @@ each run gets a fresh native load state and fresh system properties/environment.
 
 * **Real cluster testing:** this project was built and tested on macOS arm64
   with the stub backend only. It has not been run against an actual Slurm or
-  SGE cluster here. `examples/SlurmVerify.java` compiles and its `info` mode
-  runs against the stub, but its `paths`, `control`, and `email` checks need a
-  real slurm-drmaa backend. Verify against your cluster's slurm-drmaa/Slurm
-  version with the commands above.
+  SGE cluster here. `examples/SlurmVerify.java` compiles and its `control`
+  check passes against the stub backend, but the file path and e-mail checks
+  need a real slurm-drmaa backend. Verify against your cluster's
+  slurm-drmaa/Slurm version with the commands above.
 * **Platform support:** the Makefile supports Linux (`.so`) and macOS
   (`.dylib`). The loader requires `dlopen`/`dlsym` on a POSIX-like platform.
 * **One session per JVM:** as in the C DRMAA API, there is one active DRMAA
