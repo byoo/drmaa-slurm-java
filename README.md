@@ -259,6 +259,7 @@ cd /path/to/drmaa-slurm-java
 export JAVA_HOME=/path/to/jdk
 export PATH="$JAVA_HOME/bin:$PATH"
 mvn -B -DskipTests package
+mkdir -p target/example-classes
 javac -cp target/drmaa-slurm-java-1.0.0.jar \
       -d target/example-classes examples/SlurmVerify.java
 ```
