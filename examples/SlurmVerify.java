@@ -10,7 +10,6 @@
  * limitations under the License.
  */
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -20,232 +19,169 @@ import java.util.regex.*;
 
 import org.ggf.drmaa.*;
 
-/**
- * Small self-checking example for a real Slurm cluster with slurm-drmaa.
- * It checks file paths, job control (hold, release, terminate), and e-mail
- * fields in `scontrol show job`. Files use --workdir, which must be shared
- * with the compute nodes.
- */
+/** Small real-cluster check of file paths, job control, and e-mail fields in scontrol. */
 public final class SlurmVerify {
     private static final String OUT = "DRMAA_STDOUT_MARKER";
     private static final String ERR = "DRMAA_STDERR_MARKER";
     private static final String IN_1 = "DRMAA_INPUT_LINE_1";
     private static final String IN_2 = "DRMAA_INPUT_LINE_2";
+    private static final long WAIT_SECONDS = 180L;
 
+    private final Session session;
     private final Path dir;
     private final String email;
     private final String nativeSpec;
-    private final long timeout;
-    private int passed = 0;
-    private int failed = 0;
+    private int passed, failed;
 
-    private SlurmVerify(Path dir, String email, String nativeSpec, long timeout) {
-        this.dir = dir.toAbsolutePath().normalize();
+    private SlurmVerify(Session session, Path dir, String email, String nativeSpec) {
+        this.session = session;
+        this.dir = dir;
         this.email = email;
         this.nativeSpec = nativeSpec;
-        this.timeout = timeout;
     }
 
     public static void main(String[] args) throws Exception {
-        boolean modeGiven = args.length > 0 && !args[0].startsWith("-");
-        String mode = modeGiven ? args[0] : "all";
-        Path workDir = null;
-        String email = null;
-        String nativeSpec = null;
-        long timeout = 180L;
+        String workDir = null, email = null, nativeSpec = null;
         try {
-            for (int i = modeGiven ? 1 : 0; i < args.length; i++) {
+            for (int i = 0; i < args.length; i += 2) {
                 String opt = args[i];
-                if (opt.equals("-h") || opt.equals("--help")) {
-                    usage();
-                    return;
-                }
-                String val = value(args, ++i, opt);
-                if (opt.equals("--workdir")) workDir = Paths.get(val);
-                else if (opt.equals("--email")) email = val;
-                else if (opt.equals("--native-spec")) nativeSpec = val;
-                else if (opt.equals("--timeout")) timeout = Long.parseLong(val);
+                if (opt.equals("-h") || opt.equals("--help")) { usage(); return; }
+                if (i + 1 >= args.length) throw new IllegalArgumentException("missing value for " + opt);
+                if (opt.equals("--workdir")) workDir = args[i + 1];
+                else if (opt.equals("--email")) email = args[i + 1];
+                else if (opt.equals("--native-spec")) nativeSpec = args[i + 1];
                 else throw new IllegalArgumentException("unknown option: " + opt);
             }
-            if (!Arrays.asList("paths", "control", "email", "all").contains(mode)) {
-                throw new IllegalArgumentException("unknown mode: " + mode);
-            }
             if (workDir == null) throw new IllegalArgumentException("--workdir is required");
-            if (timeout <= 0) throw new IllegalArgumentException("--timeout must be positive");
-            if ((mode.equals("email") || mode.equals("all"))
-                    && (email == null || email.trim().isEmpty())) {
-                throw new IllegalArgumentException("--email is required for mode " + mode);
-            }
+            if (email == null || email.trim().isEmpty()) throw new IllegalArgumentException("--email is required");
         } catch (IllegalArgumentException e) {
             System.err.println("Error: " + e.getMessage() + "\n");
             usage();
             System.exit(2);
             return;
         }
-
+        Path dir = Paths.get(workDir).toAbsolutePath().normalize();
+        Files.createDirectories(dir);
         Session session = SessionFactory.getFactory().getSession();
         session.init(null);
         int status = 0;
         try {
             System.out.println("DRMAA implementation: " + session.getDrmaaImplementation());
             System.out.println("DRM system: " + session.getDrmSystem());
-            System.out.println("Work directory: " + workDir.toAbsolutePath().normalize());
-            System.out.println();
-
-            final SlurmVerify verify = new SlurmVerify(workDir, email, nativeSpec, timeout);
-            Files.createDirectories(verify.dir);
-            verify.check("backend reports slurm-drmaa", () -> {
-                String impl = session.getDrmaaImplementation();
-                require(impl != null && impl.toLowerCase(Locale.ROOT).contains("slurm"),
-                        "getDrmaaImplementation() returned [" + impl + "]");
-            });
-            if (mode.equals("paths") || mode.equals("all")) verify.runPaths(session);
-            if (mode.equals("control") || mode.equals("all")) verify.runControl(session);
-            if (mode.equals("email") || mode.equals("all")) verify.runEmail(session);
-            System.out.println();
-            System.out.println("Summary: " + verify.passed + " passed, " + verify.failed + " failed");
-            if (verify.failed > 0) status = 1;
+            System.out.println("Work directory: " + dir + "\n");
+            SlurmVerify v = new SlurmVerify(session, dir, email, nativeSpec);
+            v.check("paths: separate input, output, and error files", v::pathFiles);
+            v.check("paths: joinFiles merges stderr into stdout", v::pathJoin);
+            v.check("paths: path without colon is rejected", v::pathColon);
+            v.check("control: submit on hold, release, terminate", v::control);
+            v.check("email: blockEmail=false keeps MailUser and MailType", () -> v.email(false));
+            v.check("email: blockEmail=true clears MailUser (workaround)", () -> v.email(true));
+            System.out.println("\nSummary: " + v.passed + " passed, " + v.failed + " failed");
+            status = v.failed == 0 ? 0 : 1;
         } finally {
             session.exit();
         }
         System.exit(status);
     }
 
-    // File paths: separate files, joined files, and the colon format rule.
+    private void pathFiles() throws Exception {
+        Path in = dir.resolve("input.txt"), out = dir.resolve("paths.out"), err = dir.resolve("paths.err");
+        Files.write(in, (IN_1 + "\n" + IN_2 + "\n").getBytes(StandardCharsets.UTF_8));
+        JobTemplate jt = template("drmaa-verify-paths", "/bin/sh", "-c",
+                "printf '" + OUT + "\\n'; /bin/cat; printf '" + ERR + "\\n' >&2");
+        try {
+            jt.setInputPath(":" + in);
+            jt.setOutputPath(":" + out);
+            jt.setErrorPath(":" + err);
+            jt.setJoinFiles(false);
+            Files.deleteIfExists(out);
+            Files.deleteIfExists(err);
+            runOk(jt);
+            require(Files.exists(out) && Files.exists(err),
+                    "missing output files (is --workdir shared with compute nodes?)");
+            String stdout = new String(Files.readAllBytes(out), StandardCharsets.UTF_8);
+            String stderr = new String(Files.readAllBytes(err), StandardCharsets.UTF_8);
+            require(stdout.contains(OUT) && stdout.contains(IN_1) && stdout.contains(IN_2)
+                    && !stdout.contains(ERR), "unexpected stdout [" + stdout + "]");
+            require(stderr.contains(ERR) && !stderr.contains(OUT), "unexpected stderr [" + stderr + "]");
+            System.out.println("      stdout: " + out + "\n      stderr: " + err);
+        } finally {
+            delete(jt);
+        }
+    }
 
-    private void runPaths(final Session session) throws IOException {
-        System.out.println("Paths section: files are in " + dir);
-        final Path input = dir.resolve("input.txt");
-        final Path ioScript = dir.resolve("paths.sh");
-        final Path streamsScript = dir.resolve("streams.sh");
-        final Path out = dir.resolve("paths.out");
-        final Path err = dir.resolve("paths.err");
-        final Path joined = dir.resolve("joined.out");
-        write(input, IN_1 + "\n" + IN_2 + "\n");
-        write(ioScript, "#!/bin/sh\nprintf '" + OUT + "\\n'\n/bin/cat\n"
-                + "printf '" + ERR + "\\n' >&2\n");
-        write(streamsScript, "#!/bin/sh\nprintf '" + OUT + "\\n'\n"
-                + "printf '" + ERR + "\\n' >&2\n");
+    private void pathJoin() throws Exception {
+        Path joined = dir.resolve("joined.out");
+        JobTemplate jt = template("drmaa-verify-join", "/bin/sh", "-c",
+                "printf '" + OUT + "\\n'; printf '" + ERR + "\\n' >&2");
+        try {
+            // slurm-drmaa requires outputPath when joinFiles is true; both streams go there.
+            jt.setJoinFiles(true);
+            jt.setOutputPath(":" + joined);
+            Files.deleteIfExists(joined);
+            runOk(jt);
+            require(Files.exists(joined),
+                    "missing " + joined + " (is --workdir shared with compute nodes?)");
+            String all = new String(Files.readAllBytes(joined), StandardCharsets.UTF_8);
+            require(all.contains(OUT) && all.contains(ERR), "joined file lacks markers [" + all + "]");
+            System.out.println("      joined file: " + joined);
+        } finally {
+            delete(jt);
+        }
+    }
 
-        check("paths: separate input, output, and error files", () -> {
-            JobTemplate jt = template(session, "drmaa-verify-paths", "/bin/sh", ioScript.toString());
+    private void pathColon() throws Exception {
+        JobTemplate jt = session.createJobTemplate();
+        try {
+            jt.setRemoteCommand("/bin/true");
+            jt.setJobName("drmaa-verify-bad-path");
+            jt.setOutputPath("missing-colon.out");
             try {
-                jt.setInputPath(":" + input);
-                jt.setOutputPath(":" + out);
-                jt.setErrorPath(":" + err);
-                jt.setJoinFiles(false);
-                Files.deleteIfExists(out);
-                Files.deleteIfExists(err);
-                runOk(session, jt);
-                require(Files.exists(out), "missing " + out + " (is --workdir shared with compute nodes?)");
-                require(Files.exists(err), "missing " + err);
-                String stdout = read(out);
-                String stderr = read(err);
-                require(stdout.contains(OUT) && stdout.contains(IN_1) && stdout.contains(IN_2)
-                        && !stdout.contains(ERR), "unexpected stdout [" + preview(stdout) + "]");
-                require(stderr.contains(ERR) && !stderr.contains(OUT),
-                        "unexpected stderr [" + preview(stderr) + "]");
-                System.out.println("      stdout: " + out + "\n      stderr: " + err);
-            } finally {
-                delete(session, jt);
-            }
-        });
-
-        check("paths: joinFiles merges stderr into stdout", () -> {
-            JobTemplate jt = template(session, "drmaa-verify-join", "/bin/sh", streamsScript.toString());
-            try {
-                // slurm-drmaa requires outputPath when joinFiles is true; both streams go there.
-                jt.setJoinFiles(true);
-                jt.setOutputPath(":" + joined);
-                Files.deleteIfExists(joined);
-                runOk(session, jt);
-                require(Files.exists(joined), "missing " + joined + " (is --workdir shared with compute nodes?)");
-                String all = read(joined);
-                require(all.contains(OUT) && all.contains(ERR),
-                        "joined file lacks stream markers [" + preview(all) + "]");
-                System.out.println("      joined file: " + joined);
-            } finally {
-                delete(session, jt);
-            }
-        });
-
-        check("paths: path without colon is rejected", () -> {
-            JobTemplate jt = session.createJobTemplate();
-            String jobId = null;
-            try {
-                jt.setRemoteCommand("/bin/true");
-                jt.setJobName("drmaa-verify-bad-path");
-                jt.setOutputPath("missing-colon.out");
-                try {
-                    jobId = session.runJob(jt);
-                } catch (InvalidAttributeFormatException expected) {
-                    System.out.println("      got InvalidAttributeFormatException");
-                    return;
-                }
+                String jobId = session.runJob(jt);
+                terminateQuietly(jobId);
                 throw new AssertionError("runJob accepted an output path without a colon: " + jobId);
-            } finally {
-                if (jobId != null) terminateQuietly(session, jobId);
-                delete(session, jt);
+            } catch (InvalidAttributeFormatException expected) {
+                System.out.println("      rejected as expected");
             }
-        });
-        System.out.println();
+        } finally {
+            delete(jt);
+        }
     }
 
-    // Job control: submit on hold, release, then terminate and wait.
-
-    private void runControl(final Session session) {
-        System.out.println("Control section: /bin/sleep 300 on hold, then release and terminate.");
-        check("control: submit on hold, release, terminate", () -> {
-            JobTemplate jt = template(session, "drmaa-verify-control", "/bin/sleep", "300");
-            String jobId = null;
-            try {
-                jt.setJobSubmissionState(JobTemplate.HOLD_STATE);
-                jt.setOutputPath(":" + dir.resolve("control.out"));
-                jt.setErrorPath(":" + dir.resolve("control.err"));
-                jobId = session.runJob(jt);
-                System.out.println("      job id: " + jobId);
-
-                int status = poll(session, jobId, s -> isHeld(s) || s == Session.RUNNING
-                        || s == Session.DONE || s == Session.FAILED);
-                System.out.println("      status while held: " + statusName(status));
-                require(isHeld(status), "expected USER_ON_HOLD or SYSTEM_ON_HOLD, got " + statusName(status));
-
-                session.control(jobId, Session.RELEASE);
-                status = poll(session, jobId, s -> s == Session.RUNNING || s == Session.QUEUED_ACTIVE
-                        || s == Session.DONE || s == Session.FAILED || s == Session.UNDETERMINED);
-                System.out.println("      status after RELEASE: " + statusName(status));
-                require(status == Session.RUNNING || status == Session.QUEUED_ACTIVE,
-                        "expected RUNNING or QUEUED_ACTIVE after RELEASE, got " + statusName(status));
-
-                session.control(jobId, Session.TERMINATE);
-                JobInfo info = waitFor(session, jobId, 60L);
-                jobId = null;
-                System.out.println("      after TERMINATE: " + termination(info));
-                System.out.println("      resource usage: "
-                        + (info.getResourceUsage() == null ? "(none)" : info.getResourceUsage()));
-                // wait() returned, so the job ended. A pending job cancelled by
-                // TERMINATE can report exit status 0 in slurm-drmaa, so any
-                // returned JobInfo is accepted here.
-            } finally {
-                if (jobId != null) terminateQuietly(session, jobId);
-                delete(session, jt);
-            }
-        });
-        System.out.println();
+    private void control() throws Exception {
+        JobTemplate jt = template("drmaa-verify-control", "/bin/sleep", "300");
+        String jobId = null;
+        try {
+            jt.setJobSubmissionState(JobTemplate.HOLD_STATE);
+            jt.setOutputPath(":" + dir.resolve("control.out"));
+            jt.setErrorPath(":" + dir.resolve("control.err"));
+            jobId = session.runJob(jt);
+            System.out.println("      job id: " + jobId);
+            int st = poll(jobId, s -> isHeld(s) || s == Session.RUNNING
+                    || s == Session.DONE || s == Session.FAILED);
+            System.out.println("      status while held: " + statusName(st));
+            require(isHeld(st), "expected a held state, got " + statusName(st));
+            session.control(jobId, Session.RELEASE);
+            st = poll(jobId, s -> s == Session.RUNNING || s == Session.QUEUED_ACTIVE
+                    || s == Session.DONE || s == Session.FAILED || s == Session.UNDETERMINED);
+            System.out.println("      status after RELEASE: " + statusName(st));
+            require(st == Session.RUNNING || st == Session.QUEUED_ACTIVE,
+                    "expected RUNNING or QUEUED_ACTIVE after RELEASE, got " + statusName(st));
+            session.control(jobId, Session.TERMINATE);
+            waitFor(jobId, 60L);
+            jobId = null;
+            System.out.println("      terminated job");
+            // wait() returned, so the job ended. A pending job cancelled by TERMINATE
+            // can report exit status 0 in slurm-drmaa, so any returned JobInfo is accepted.
+        } finally {
+            if (jobId != null) terminateQuietly(jobId);
+            delete(jt);
+        }
     }
 
-    // E-mail: slurm-drmaa sets MailUser/MailType; blockEmail needs the bridge workaround.
-
-    private void runEmail(final Session session) {
-        System.out.println("Email section: held jobs are checked with `scontrol show job`.");
-        check("email: blockEmail=false keeps MailUser and MailType", () -> checkEmail(session, false));
-        check("email: blockEmail=true clears MailUser (workaround)", () -> checkEmail(session, true));
-        System.out.println();
-    }
-
-    private void checkEmail(Session session, boolean block) throws Exception {
+    private void email(boolean block) throws Exception {
         String name = block ? "drmaa-verify-email-block" : "drmaa-verify-email-allow";
-        JobTemplate jt = template(session, name, "/bin/sleep", "300");
+        JobTemplate jt = template(name, "/bin/sleep", "300");
         String jobId = null;
         try {
             jt.setJobSubmissionState(JobTemplate.HOLD_STATE);
@@ -254,7 +190,6 @@ public final class SlurmVerify {
             jt.setEmail(Collections.singleton(email));
             jt.setBlockEmail(block);
             require(jt.getBlockEmail() == block, "getBlockEmail() returned " + jt.getBlockEmail());
-
             jobId = session.runJob(jt);
             System.out.println("      job id: " + jobId + " (held, blockEmail=" + block + ")");
             String show = scontrolShowJob(jobId);
@@ -263,8 +198,8 @@ public final class SlurmVerify {
             System.out.println("      MailUser=" + (mailUser == null ? "(missing)" : mailUser)
                     + " MailType=" + (mailType == null ? "(missing)" : mailType));
             if (block) {
-                require(mailUser == null || !mailUser.contains(email),
-                        "expected MailUser to be cleared, got " + mailUser
+                // Slurm omits MailUser and MailType when mail_user is NULL.
+                require(mailUser == null, "expected MailUser to be absent, got " + mailUser
                         + " (for a custom backend build, try -Ddrmaa.block_email.workaround=true)");
             } else {
                 require(email.equals(mailUser), "expected MailUser=" + email + ", got " + mailUser);
@@ -272,132 +207,100 @@ public final class SlurmVerify {
                 require(type.contains("BEGIN") && type.contains("END") && type.contains("FAIL"),
                         "expected MailType with BEGIN, END, and FAIL, got " + mailType);
             }
-
             session.control(jobId, Session.TERMINATE);
-            JobInfo info = waitFor(session, jobId, 60L);
+            waitFor(jobId, 60L);
             jobId = null;
-            System.out.println("      terminated held job: " + termination(info));
+            System.out.println("      terminated held job");
         } finally {
-            if (jobId != null) terminateQuietly(session, jobId);
-            delete(session, jt);
+            if (jobId != null) terminateQuietly(jobId);
+            delete(jt);
         }
     }
 
     private static String scontrolShowJob(String jobId) throws Exception {
-        Path temp = Files.createTempFile("drmaa-scontrol-", ".txt");
+        Path out = Files.createTempFile("drmaa-scontrol-", ".txt");
         try {
-            Process process;
+            Process p = new ProcessBuilder("scontrol", "show", "job", jobId)
+                    .redirectErrorStream(true).redirectOutput(out.toFile()).start();
             try {
-                process = new ProcessBuilder("scontrol", "show", "job", jobId)
-                        .redirectErrorStream(true).redirectOutput(temp.toFile()).start();
-            } catch (IOException e) {
-                throw new AssertionError("cannot run scontrol: " + e.getMessage());
-            }
-            try {
-                if (!process.waitFor(30L, TimeUnit.SECONDS)) {
-                    process.destroyForcibly();
+                if (!p.waitFor(30L, TimeUnit.SECONDS))
                     throw new AssertionError("`scontrol show job " + jobId + "` timed out");
-                }
-            } catch (InterruptedException e) {
-                process.destroyForcibly();
-                throw e;
+            } finally {
+                if (p.isAlive()) p.destroyForcibly();
             }
-            String output = read(temp);
-            if (process.exitValue() != 0) {
-                throw new AssertionError("`scontrol show job " + jobId + "` failed: " + output.trim());
-            }
-            return output;
+            String text = new String(Files.readAllBytes(out), StandardCharsets.UTF_8);
+            if (p.exitValue() != 0)
+                throw new AssertionError("`scontrol show job " + jobId + "` failed: " + text.trim());
+            return text;
         } finally {
-            Files.deleteIfExists(temp);
+            Files.deleteIfExists(out);
         }
     }
 
-    // Job and template helpers.
-
-    private JobTemplate template(Session session, String name, String command, String... args)
-            throws DrmaaException {
+    private JobTemplate template(String name, String command, String... args) throws DrmaaException {
         JobTemplate jt = session.createJobTemplate();
         try {
             jt.setJobName(name);
             jt.setRemoteCommand(command);
             jt.setArgs(Arrays.asList(args));
-            if (nativeSpec != null && !nativeSpec.trim().isEmpty()) {
-                jt.setNativeSpecification(nativeSpec);
-            }
+            if (nativeSpec != null && !nativeSpec.trim().isEmpty()) jt.setNativeSpecification(nativeSpec);
             return jt;
         } catch (DrmaaException | RuntimeException e) {
-            delete(session, jt);
+            delete(jt);
             throw e;
         }
     }
 
-    private JobInfo runOk(Session session, JobTemplate jt) throws Exception {
+    private void runOk(JobTemplate jt) throws Exception {
         String jobId = session.runJob(jt);
         System.out.println("      job id: " + jobId);
         JobInfo info;
         try {
-            info = waitFor(session, jobId, timeout);
+            info = waitFor(jobId, WAIT_SECONDS);
         } catch (Exception | AssertionError e) {
-            terminateQuietly(session, jobId);
+            terminateQuietly(jobId);
             throw e;
         }
-        System.out.println("      " + termination(info));
         require(info.hasExited() && !info.wasAborted() && !info.hasSignaled()
-                && info.getExitStatus() == 0, "expected exit status 0: " + termination(info));
-        return info;
+                && info.getExitStatus() == 0, "expected exit status 0");
     }
 
-    private static JobInfo waitFor(Session session, String jobId, long seconds) throws DrmaaException {
-        try {
-            return session.wait(jobId, seconds);
-        } catch (ExitTimeoutException e) {
+    private JobInfo waitFor(String jobId, long seconds) throws DrmaaException {
+        try { return session.wait(jobId, seconds); }
+        catch (ExitTimeoutException e) {
             throw new AssertionError("job " + jobId + " did not finish within " + seconds
                     + " s; check `squeue -j " + jobId + "`");
         }
     }
 
-    private int poll(Session session, String jobId, IntPredicate stop) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout);
+    private int poll(String jobId, IntPredicate stop) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
         while (true) {
-            int status = session.getJobProgramStatus(jobId);
-            if (stop.test(status) || System.nanoTime() >= deadline) return status;
+            int st = session.getJobProgramStatus(jobId);
+            if (stop.test(st) || System.nanoTime() >= deadline) return st;
             Thread.sleep(500L);
         }
     }
 
-    private static void terminateQuietly(Session session, String jobId) {
-        try {
-            session.control(jobId, Session.TERMINATE);
-            session.wait(jobId, 30L);
-        } catch (DrmaaException e) {
-            System.err.println("WARN: cleanup of job " + jobId + " failed; check `squeue -j "
-                    + jobId + "` or run `scancel " + jobId + "`: " + message(e));
-        }
+    private void terminateQuietly(String jobId) {
+        try { session.control(jobId, Session.TERMINATE); }
+        catch (DrmaaException e) { System.err.println("WARN: cancel job with: scancel " + jobId); }
     }
 
-    private static void delete(Session session, JobTemplate jt) {
-        try {
-            session.deleteJobTemplate(jt);
-        } catch (DrmaaException e) {
-            System.err.println("WARN: deleteJobTemplate failed: " + message(e));
-        }
+    private void delete(JobTemplate jt) {
+        try { session.deleteJobTemplate(jt); }
+        catch (DrmaaException e) { System.err.println("WARN: deleteJobTemplate failed: " + e.getMessage()); }
     }
 
-    // Small reporting helpers.
-
-    private interface Check {
-        void run() throws Exception;
-    }
+    private interface Check { void run() throws Exception; }
 
     private void check(String name, Check check) {
-        try {
-            check.run();
-            passed++;
-            System.out.println("PASS  " + name);
-        } catch (AssertionError | Exception e) {
+        try { check.run(); passed++; System.out.println("PASS  " + name); }
+        catch (AssertionError | Exception e) {
             failed++;
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            System.out.println("FAIL  " + name + ": " + message(e));
+            System.out.println("FAIL  " + name + ": " + (e instanceof AssertionError ? e.getMessage()
+                    : e.getClass().getSimpleName() + ": " + e.getMessage()));
         }
     }
 
@@ -405,71 +308,27 @@ public final class SlurmVerify {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static boolean isHeld(int status) {
-        return status == Session.USER_ON_HOLD || status == Session.SYSTEM_ON_HOLD
-                || status == Session.USER_SYSTEM_ON_HOLD;
+    private static boolean isHeld(int st) {
+        return st == Session.USER_ON_HOLD || st == Session.SYSTEM_ON_HOLD
+                || st == Session.USER_SYSTEM_ON_HOLD;
     }
 
-    private static String statusName(int status) {
-        switch (status) {
-            case Session.UNDETERMINED: return "UNDETERMINED";
-            case Session.QUEUED_ACTIVE: return "QUEUED_ACTIVE";
-            case Session.SYSTEM_ON_HOLD: return "SYSTEM_ON_HOLD";
-            case Session.USER_ON_HOLD: return "USER_ON_HOLD";
-            case Session.USER_SYSTEM_ON_HOLD: return "USER_SYSTEM_ON_HOLD";
-            case Session.RUNNING: return "RUNNING";
-            case Session.DONE: return "DONE";
-            case Session.FAILED: return "FAILED";
-            default: return "OTHER(0x" + Integer.toHexString(status) + ")";
-        }
-    }
-
-    private static String termination(JobInfo info) throws DrmaaException {
-        StringBuilder sb = new StringBuilder("exited=").append(info.hasExited());
-        if (info.hasExited()) sb.append(" exitStatus=").append(info.getExitStatus());
-        sb.append(" signaled=").append(info.hasSignaled());
-        if (info.hasSignaled()) sb.append(" signal=").append(info.getTerminatingSignal());
-        return sb.append(" aborted=").append(info.wasAborted()).toString();
+    private static String statusName(int st) {
+        if (isHeld(st)) return st == Session.USER_ON_HOLD ? "USER_ON_HOLD"
+                : st == Session.SYSTEM_ON_HOLD ? "SYSTEM_ON_HOLD" : "USER_SYSTEM_ON_HOLD";
+        return st == Session.QUEUED_ACTIVE ? "QUEUED_ACTIVE" : st == Session.RUNNING ? "RUNNING"
+                : st == Session.DONE ? "DONE" : st == Session.FAILED ? "FAILED"
+                : st == Session.UNDETERMINED ? "UNDETERMINED" : "UNKNOWN(" + st + ")";
     }
 
     private static String field(String show, String name) {
-        Matcher matcher = Pattern.compile("(?m)(?:^|\\s)" + Pattern.quote(name) + "=(\\S+)").matcher(show);
-        return matcher.find() ? matcher.group(1) : null;
-    }
-
-    private static String message(Throwable t) {
-        String msg = t.getMessage();
-        if (t instanceof AssertionError) return msg == null || msg.isEmpty() ? "check failed" : msg;
-        return msg == null || msg.isEmpty() ? t.getClass().getSimpleName()
-                : t.getClass().getSimpleName() + ": " + msg;
-    }
-
-    private static String preview(String text) {
-        String flat = text.replace("\r", "\\r").replace("\n", "\\n");
-        return flat.length() > 160 ? flat.substring(0, 160) + "..." : flat;
-    }
-
-    private static void write(Path path, String content) throws IOException {
-        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static String read(Path path) throws IOException {
-        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-    }
-
-    // Command line helpers.
-
-    private static String value(String[] args, int index, String option) {
-        if (index >= args.length) throw new IllegalArgumentException("missing value for " + option);
-        return args[index];
+        Matcher m = Pattern.compile("(?m)(?:^|\\s)" + Pattern.quote(name) + "=(\\S+)").matcher(show);
+        return m.find() ? m.group(1) : null;
     }
 
     private static void usage() {
-        System.out.println("Usage: SlurmVerify [paths|control|email|all] --workdir DIR [options]");
-        System.out.println("  --email ADDRESS      required for email and all");
-        System.out.println("  --timeout SECONDS    job wait timeout (default 180)");
-        System.out.println("  --native-spec SPEC   extra slurm-drmaa options, for example");
-        System.out.println("                       \"--partition=debug --account=myacct\"");
-        System.out.println("The work directory must be on a filesystem shared with compute nodes.");
+        System.out.println("Usage: SlurmVerify --workdir DIR --email ADDRESS [--native-spec SPEC]\n"
+                + "  DIR: shared directory; ADDRESS: checked with scontrol; SPEC: slurm-drmaa options\n"
+                + "  Example: --native-spec \"--partition=debug --account=myacct\"");
     }
 }

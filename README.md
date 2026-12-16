@@ -77,8 +77,9 @@ mvn -DskipNative package
 `-DskipNative` deactivates the native build and also skips the tests, because
 the tests need the compiled stub backend.
 
-GitHub Actions runs `mvn -B clean package` on Linux with JDK 8 and JDK 17 for
-every push to `main` and every pull request; see `.github/workflows/ci.yml`.
+GitHub Actions runs `mvn -B clean package` and compiles
+`examples/SlurmVerify.java` on Linux with JDK 8 and JDK 17 for every push to
+`main` and every pull request; see `.github/workflows/ci.yml`.
 
 To build the native libraries directly:
 
@@ -203,22 +204,22 @@ C library.
 
 ## Verification against a real Slurm cluster
 
-`examples/SlurmVerify.java` is a small self-checking program that uses only the
-public `org.ggf.drmaa` API. It has three check groups:
+`examples/SlurmVerify.java` is a small self-checking example that uses only
+the public `org.ggf.drmaa` API. One run performs three groups of checks:
 
-* `paths` runs a job that reads `input.txt` and writes stdout and stderr to
-  separate `:path` files, runs a job with `joinFiles(true)`, and checks that a
-  path without a colon is rejected with `InvalidAttributeFormatException`.
-* `control` submits `/bin/sleep 300` with `HOLD_STATE`, checks
-  `USER_ON_HOLD`/`SYSTEM_ON_HOLD`, calls `control(RELEASE)`, checks `RUNNING`
-  or `QUEUED_ACTIVE`, calls `control(TERMINATE)`, and waits for the job to end.
-* `email` submits two held `/bin/sleep 300` jobs and runs
+* file paths: a job that reads `input.txt` and writes stdout and stderr to
+  separate `:path` files, a job with `joinFiles(true)`, and a path without a
+  colon that must be rejected with `InvalidAttributeFormatException`;
+* job control: submit `/bin/sleep 300` with `HOLD_STATE`, check
+  `USER_ON_HOLD`/`SYSTEM_ON_HOLD`, call `control(RELEASE)`, check `RUNNING` or
+  `QUEUED_ACTIVE`, call `control(TERMINATE)`, and wait for the job to end;
+* e-mail: two held `/bin/sleep 300` jobs checked with
   `scontrol show job <id>`: `setBlockEmail(false)` must show
-  `MailUser=<address>`; `setBlockEmail(true)` must not show your address in
-  `MailUser` (Slurm omits the `MailUser`/`MailType` line when `mail_user` is
-  NULL). The example terminates both held jobs.
+  `MailUser=<address>` and `MailType` with BEGIN, END, and FAIL;
+  `setBlockEmail(true)` must clear `MailUser` (Slurm omits the
+  `MailUser`/`MailType` line). The example terminates both held jobs.
 
-All scripts and output files go to `--workdir`. This directory must be on a
+All input and output files go to `--workdir`. This directory must be on a
 filesystem shared by the submit host and all compute nodes (for example your
 home directory or a project directory on NFS/Lustre/GPFS). Do not use a
 login-node-only `/tmp`.
@@ -267,7 +268,7 @@ On Linux the build creates `target/native/libdrmaa_jni.so` and
 
 ### 3. Run all checks
 
-Set the variables and the helper function once, then call it:
+Set the variables once, then run the example:
 
 ```sh
 cd /path/to/drmaa-slurm-java
@@ -278,14 +279,10 @@ export WORKDIR="$HOME/drmaa-verify"
 export EMAIL="you@example.com"     # use your real e-mail address
 mkdir -p "$WORKDIR"
 
-run_verify() {
-  java -Djava.library.path=target/native \
-       -Ddrmaa.library="$LIBDRMAA" \
-       -cp "target/drmaa-slurm-java-1.0.0.jar:target/example-classes" \
-       SlurmVerify "$@"
-}
-
-run_verify all --workdir "$WORKDIR" --email "$EMAIL"
+java -Djava.library.path=target/native \
+     -Ddrmaa.library="$LIBDRMAA" \
+     -cp "target/drmaa-slurm-java-1.0.0.jar:target/example-classes" \
+     SlurmVerify --workdir "$WORKDIR" --email "$EMAIL"
 ```
 
 The run starts with the loaded backend and ends with the summary. With
@@ -297,37 +294,30 @@ DRM system: SLURM <version>
 Work directory: /home/you/drmaa-verify
 ```
 
-`run_verify all --workdir "$WORKDIR" --email "$EMAIL"` must end with:
+The run must end with:
 
 ```text
-Summary: 7 passed, 0 failed
+Summary: 6 passed, 0 failed
 ```
 
 and exit with status 0. A failure prints `FAIL  <check>: <reason>` and exits
-with status 1.
+with status 1. `scontrol` must be on `PATH`.
 
-If the queue is busy, increase the wait and select a partition or account with
-the optional native specification:
-
-```sh
-run_verify all --workdir "$WORKDIR" --email "$EMAIL" \
-    --timeout 600 --native-spec "--partition=debug --account=myacct"
-```
-
-Run one group at a time with:
+If the queue is busy, select a partition or account with the optional native
+specification (slurm-drmaa option syntax):
 
 ```sh
-run_verify paths   --workdir "$WORKDIR"
-run_verify control --workdir "$WORKDIR"
-run_verify email   --workdir "$WORKDIR" --email "$EMAIL"
+java -Djava.library.path=target/native \
+     -Ddrmaa.library="$LIBDRMAA" \
+     -cp "target/drmaa-slurm-java-1.0.0.jar:target/example-classes" \
+     SlurmVerify --workdir "$WORKDIR" --email "$EMAIL" \
+     --native-spec "--partition=debug --account=myacct"
 ```
-
-`email` and `all` need `--email`. `scontrol` must be on `PATH`.
 
 ### 4. What the checks verify
 
-**File paths** (`paths`). Files written in `$WORKDIR`: `input.txt`, `paths.sh`,
-`streams.sh`, `paths.out`, `paths.err`, `joined.out`.
+**File paths**. Files written in `$WORKDIR`: `input.txt`, `paths.out`,
+`paths.err`, `joined.out`.
 
 * Separate files: `paths.out` contains `DRMAA_STDOUT_MARKER` and the two lines
   from `input.txt`; `paths.err` contains `DRMAA_STDERR_MARKER`; neither file
@@ -344,34 +334,33 @@ ls -l "$WORKDIR"
 cat "$WORKDIR/paths.out" "$WORKDIR/paths.err" "$WORKDIR/joined.out"
 ```
 
-**Job control** (`control`). The example prints the job ID and each DRMAA
-status. The expected sequence is:
+**Job control**. The example prints the job ID and the DRMAA status at each
+step. The expected sequence is:
 
 ```text
 status while held: USER_ON_HOLD          (or SYSTEM_ON_HOLD)
 status after RELEASE: RUNNING            (or QUEUED_ACTIVE on a busy queue)
-after TERMINATE: exited=... signaled=... aborted=...
+terminated job
 ```
 
 After `TERMINATE`, `wait` must return a `JobInfo`; a successful return means
 the job ended. The example accepts any returned termination status because
 slurm-drmaa can report exit status 0 when a still-pending job is cancelled.
-The example also prints `resource usage` from `JobInfo.getResourceUsage()`.
-`SUSPEND`/`RESUME` are not run by
-default: slurm-drmaa calls `slurm_suspend`/`slurm_resume`, which need Slurm
-suspend configuration and normally privileges a regular user does not have.
+`SUSPEND`/`RESUME` are not tested: slurm-drmaa calls
+`slurm_suspend`/`slurm_resume`, which need Slurm suspend configuration and
+normally privileges a regular user does not have.
 
-**E-mail** (`email`). `scontrol show job <id>` prints `MailUser` and `MailType`
+**E-mail**. `scontrol show job <id>` prints `MailUser` and `MailType`
 when both are set; slurm-drmaa sets `mail_type` to BEGIN, END, and FAIL for one
 address. Expected results:
 
 * `setBlockEmail(false)`: `MailUser=<your address>` appears in the held job's
   `scontrol show job` output, and `MailType` includes `BEGIN`, `END`, and
   `FAIL`.
-* `setBlockEmail(true)`: `MailUser` does not appear (or does not contain your
-  address), because the Java bridge flips the wire value for slurm-drmaa's
-  inverted `drmaa_block_email` check. If this check fails and the backend is a
-  custom slurm-drmaa build, retry with `-Ddrmaa.block_email.workaround=true`.
+* `setBlockEmail(true)`: `MailUser` does not appear, because the Java bridge
+  flips the wire value for slurm-drmaa's inverted `drmaa_block_email` check.
+  If this check fails and the backend is a custom slurm-drmaa build, retry
+  with `-Ddrmaa.block_email.workaround=true`.
 
 These checks inspect the Slurm job record only; they do not test delivery to
 your mailbox. Delivery depends on slurmctld's `MailProg` and your MTA, and the
@@ -581,10 +570,10 @@ each run gets a fresh native load state and fresh system properties/environment.
 
 * **Real cluster testing:** this project was built and tested on macOS arm64
   with the stub backend only. It has not been run against an actual Slurm or
-  SGE cluster here. `examples/SlurmVerify.java` compiles and its `control`
-  check passes against the stub backend, but the file path and e-mail checks
-  need a real slurm-drmaa backend. Verify against your cluster's
-  slurm-drmaa/Slurm version with the commands above.
+  SGE cluster here. `examples/SlurmVerify.java` compiles; its colon-rule and
+  control checks pass against the stub backend, but the output-file path
+  checks and e-mail checks need a real slurm-drmaa backend. Verify against
+  your cluster's slurm-drmaa/Slurm version with the commands above.
 * **Platform support:** the Makefile supports Linux (`.so`) and macOS
   (`.dylib`). The loader requires `dlopen`/`dlsym` on a POSIX-like platform.
 * **One session per JVM:** as in the C DRMAA API, there is one active DRMAA

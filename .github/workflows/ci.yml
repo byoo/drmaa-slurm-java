@@ -30,3 +30,6 @@ jobs:
 
       - name: Build and test
         run: mvn -B clean package
+
+      - name: Compile verification example
+        run: javac -cp target/drmaa-slurm-java-1.0.0.jar -d target/example-classes examples/SlurmVerify.java
